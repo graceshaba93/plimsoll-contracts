@@ -96,6 +96,9 @@ The first supply post on testnet was
 
 ### `reserve_posted`
 
+One `reserve_posted` is emitted for each stored entry of `post_reserves`, in
+entry order.
+
 | | Name | Type |
 | --- | --- | --- |
 | topic 0 | `reserve_posted` | `Symbol` |
@@ -383,6 +386,44 @@ Raised by `set_reporter_metadata_hash`. `metadata_hash` is the SHA-256 of the
 document the reporter pins on IPFS; void means the commitment was cleared.
 `revoke` removes the commitment without a separate event; treat
 `reporter_revoked` as clearing it.
+### `whitelist_mode_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `whitelist_mode_set` | `Symbol` |
+| data | `enabled` | `bool` |
+
+No address topic. Emitted when the admin turns reporter whitelist mode on or
+off.
+
+### `reporter_whitelisted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_whitelisted` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+
+No data map. Emitted when an address is added to the whitelist.
+
+### `reporter_unwhitelisted`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_unwhitelisted` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+
+No data map. Emitted when an address is removed from the whitelist.
+
+### `delegation_changed`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `delegation_changed` | `Symbol` |
+| topic 1 | `reporter` | `Address` |
+| topic 2 | `delegator` | `Address` |
+| data | `new_amount` | `i128` |
+
+Emitted after one delegator's locked amount for one reporter changes.
 
 ### `reporter_revoked`
 
@@ -767,6 +808,25 @@ coverage is below the configured floor, or no figure exists.
 | data | `bps` | `u32` (coverage when the asset recovered) |
 
 Raised by `sync_at_risk` on the transition from at-risk back to healthy.
+
+### `stake_locked`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_locked` | `Symbol` |
+| topic 1 | `account` | `Address` |
+| data | `until` | `u64` |
+
+Emitted when the ledger admin locks an account's stake until `until`.
+
+### `stake_unlocked`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `stake_unlocked` | `Symbol` |
+| topic 1 | `account` | `Address` |
+
+No data map. Emitted when the ledger admin lifts a stake lock early.
 
 ## Reading these events
 

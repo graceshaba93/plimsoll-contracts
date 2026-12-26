@@ -338,6 +338,17 @@ pub enum CoverageStatus {
     Paused,
 }
 
+/// One reserve report in a `post_reserves` batch.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReserveEntry {
+    pub sac: Address,
+    pub amount: i128,
+    pub as_of: u64,
+    pub doc_hash: BytesN<32>,
+    pub doc_uri: String,
+}
+
 /// A proposed contract upgrade and the first ledger at which it may execute.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -423,6 +434,7 @@ pub trait SupplyTokenInterface {
 #[contractclient(name = "CoverageLedgerClient")]
 pub trait CoverageLedgerInterface {
     fn get_supply(env: Env, sac: Address) -> Option<SupplySnapshot>;
+    fn admin(env: Env) -> Address;
     fn coverage(env: Env, sac: Address, min_tier: Tier) -> Option<Coverage>;
     fn is_covered(env: Env, sac: Address, min_bps: u32, max_age: u64, min_tier: Tier) -> bool;
     fn is_covered_at(

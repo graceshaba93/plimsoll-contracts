@@ -68,6 +68,8 @@ enum DataKey {
     CoverageFloor,
     /// Whether the asset is currently marked at-risk. Absent means healthy.
     AtRisk,
+    /// Timestamp until which an account's stake is locked from withdrawal.
+    Lock(Address),
 }
 
 /// The vault's reserve position as recorded at one ledger: the configured
@@ -102,6 +104,9 @@ pub enum VaultError {
     WithdrawalDelayNotElapsed = 8,
     ReserveAssetNotApproved = 9,
     InvalidCoverageFloor = 10,
+    InvalidLockDuration = 11,
+    StakeLocked = 12,
+    NotLocked = 13,
 }
 
 #[contractevent]
@@ -214,6 +219,21 @@ pub struct AssetRecovered {
     #[topic]
     pub asset: Address,
     pub bps: u32,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StakeLocked {
+    #[topic]
+    pub account: Address,
+    pub until: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StakeUnlocked {
+    #[topic]
+    pub account: Address,
 }
 
 #[contract]
@@ -349,6 +369,37 @@ fn balance_of(env: &Env, who: &Address) -> i128 {
             .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
     }
     balance.unwrap_or(0)
+}
+
+fn lock_until(env: &Env, account: &Address) -> Option<u64> {
+    let key = DataKey::Lock(account.clone());
+    let until = env.storage().persistent().get::<_, u64>(&key);
+    if until.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    until
+}
+
+/// Panic unless the coverage ledger's admin authorised the call. Stake locks
+/// are a protocol-level action, so they answer to the ledger admin rather
+/// than the vault's own admin.
+fn require_ledger_admin(env: &Env) {
+    let cfg = config(env);
+    CoverageLedgerClient::new(env, &cfg.ledger)
+        .admin()
+        .require_auth();
+}
+
+/// Panic when `account` is inside a stake lock. Applied wherever funds leave
+/// the vault.
+fn require_not_locked(env: &Env, account: &Address) {
+    if let Some(until) = lock_until(env, account) {
+        if env.ledger().timestamp() < until {
+            panic_with_error!(env, VaultError::StakeLocked);
+        }
+    }
 }
 
 fn withdrawal_delay(env: &Env) -> u64 {
@@ -652,6 +703,7 @@ impl CoveredVault {
         if amount <= 0 {
             panic_with_error!(&env, VaultError::InvalidAmount);
         }
+        require_not_locked(&env, &to);
         let cfg = config(&env);
         let current = balance_of(&env, &to);
         if amount > current {
@@ -730,6 +782,7 @@ impl CoveredVault {
 
     pub fn execute_withdraw(env: Env, to: Address) -> i128 {
         to.require_auth();
+        require_not_locked(&env, &to);
         let pending = match pending_withdrawal(&env, &to) {
             Some(pending) => pending,
             None => panic_with_error!(&env, VaultError::NoPendingWithdrawal),
@@ -1035,6 +1088,52 @@ impl CoveredVault {
             new_admin,
         }
         .publish(&env);
+    }
+
+    /// Lock `account`'s stake for `duration_secs`, starting now. Withdrawals
+    /// from the account fail with `StakeLocked` until the lock expires.
+    pub fn lock_stake(env: Env, account: Address, duration_secs: u64) {
+        require_ledger_admin(&env);
+        if duration_secs == 0 {
+            panic_with_error!(&env, VaultError::InvalidLockDuration);
+        }
+        let until = env.ledger().timestamp().saturating_add(duration_secs);
+        let key = DataKey::Lock(account.clone());
+        env.storage().persistent().set(&key, &until);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        StakeLocked { account, until }.publish(&env);
+    }
+
+    /// Lift a stake lock early. An expired lock entry can also be cleared.
+    pub fn unlock_stake(env: Env, account: Address) {
+        require_ledger_admin(&env);
+        let key = DataKey::Lock(account.clone());
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, VaultError::NotLocked);
+        }
+        env.storage().persistent().remove(&key);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_THRESHOLD, INSTANCE_EXTEND_TO);
+        StakeUnlocked { account }.publish(&env);
+    }
+
+    /// The timestamp at which `account`'s stake lock expires, if one is stored.
+    pub fn stake_lock_until(env: Env, account: Address) -> Option<u64> {
+        lock_until(&env, &account)
+    }
+
+    /// Whether `account` is locked from withdrawing right now.
+    pub fn is_stake_locked(env: Env, account: Address) -> bool {
+        match lock_until(&env, &account) {
+            Some(until) => env.ledger().timestamp() < until,
+            None => false,
+        }
     }
 }
 

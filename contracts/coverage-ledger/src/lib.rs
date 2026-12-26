@@ -9,9 +9,10 @@ use plimsoll_types::PROTOCOL_VERSION;
 use plimsoll_types::{
     attestation::encode_coverage_attestation, coverage_bps, coverage_bps as compute_bps,
     AggregationStrategy, AssetRecord, Coverage, CoverageStatus, CoveredInfo, PendingUpgrade,
-    RegistryClient, ReserveReport, Role, StaleInfo, SupplySnapshot, SupplyTokenClient, Tier,
-    DAY_IN_LEDGERS, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD, MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS,
-    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
+    RegistryClient, ReserveEntry, ReserveReport, Role, StaleInfo, SupplySnapshot,
+    SupplyTokenClient, Tier, DAY_IN_LEDGERS, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
+    MAX_PLAUSIBLE_BPS, MIN_PLAUSIBLE_BPS, PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD,
+    SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
@@ -176,6 +177,7 @@ pub enum LedgerError {
     NoPreviousReport = 29,
     InvalidFeedKey = 30,
     RateLimited = 31,
+    EmptyBatch = 32,
 }
 
 #[contractevent]
@@ -1856,6 +1858,46 @@ impl CoverageLedger {
         }
         .publish(&env);
         posted_tier
+    }
+
+    /// Record several reserve reports in one transaction. Each entry goes
+    /// through exactly the `post_reserve` checks and writes, in order, and
+    /// emits its own [`ReservePosted`], so a batch is indistinguishable from
+    /// the same posts made one at a time.
+    ///
+    /// The batch is not atomic beyond the transaction itself: the first entry
+    /// that fails a check panics and unwinds the whole call, so either every
+    /// entry is stored or none is.
+    ///
+    /// # Arguments
+    /// * `reporter` - must authorise this call; determines each report's tier
+    /// * `entries` - the reports to store, in order; must not be empty
+    ///
+    /// # Errors
+    /// * [`LedgerError::EmptyBatch`] when `entries` is empty
+    /// * every error `post_reserve` can raise, for the first entry that
+    ///   fails one
+    ///
+    /// # Events
+    /// * one [`ReservePosted`] per stored entry, in order
+    pub fn post_reserves(env: Env, reporter: Address, entries: Vec<ReserveEntry>) -> Vec<Tier> {
+        reporter.require_auth();
+        if entries.is_empty() {
+            panic_with_error!(&env, LedgerError::EmptyBatch);
+        }
+        let mut tiers = Vec::new(&env);
+        for entry in entries.iter() {
+            tiers.push_back(post_reserve_inner(
+                &env,
+                reporter.clone(),
+                entry.sac,
+                entry.amount,
+                entry.as_of,
+                entry.doc_hash,
+                entry.doc_uri,
+            ));
+        }
+        tiers
     }
 
     /// Return the asset record for `sac`, or `None` if not listed.
